@@ -129,11 +129,16 @@ tr.f{cursor:pointer}tr.f:hover{background:#0f172a}
   const dirs=['北','北東','東','南東','南','南西','西','北西'];
   const dir=d=>d==null?'--':dirs[Math.round(d/45)%8]+' '+Math.round(d)+'°';
   function planeIcon(h){return L.divIcon({className:'',iconSize:[22,22],iconAnchor:[11,11],html:'<div class="plane" style="transform:rotate('+((h||0)-45)+'deg);font-size:20px;line-height:22px;text-align:center">✈</div>'})}
-  async function fetchAdsb(radius){
-    const r=await fetch('https://api.adsb.lol/v2/point/'+loc.lat+'/'+loc.lon+'/'+radius);
-    if(!r.ok)throw new Error('adsb.lol HTTP '+r.status);
+  const adsbSources=[
+    {name:'adsb.fi',url:(la,lo,r)=>'https://opendata.adsb.fi/api/v2/lat/'+la+'/lon/'+lo+'/dist/'+r},
+    {name:'airplanes.live',url:(la,lo,r)=>'https://api.airplanes.live/v2/point/'+la+'/'+lo+'/'+r},
+    {name:'adsb.lol',url:(la,lo,r)=>'https://api.adsb.lol/v2/point/'+la+'/'+lo+'/'+r}
+  ];
+  async function fetchAdsb(radius,s){
+    const r=await fetch(s.url(loc.lat,loc.lon,radius));
+    if(!r.ok)throw new Error(s.name+' HTTP '+r.status);
     const d=await r.json();
-    return {src:'adsb.lol',list:(d.ac||[]).filter(a=>a.lat!=null).map(a=>({id:a.hex,call:(a.flight||'').trim()||a.r||a.hex,lat:a.lat,lon:a.lon,
+    return {src:s.name,list:(d.ac||d.aircraft||[]).filter(a=>a.lat!=null).map(a=>({id:a.hex,call:(a.flight||'').trim()||a.r||a.hex,lat:a.lat,lon:a.lon,
       altFt:a.alt_baro==='ground'?0:a.alt_baro,kt:a.gs,hdg:a.track,type:a.t||''}))};
   }
   async function fetchOpenSky(radius){
@@ -148,10 +153,14 @@ tr.f{cursor:pointer}tr.f:hover{background:#0f172a}
   async function loadFlights(){
     $('fErr').textContent='';
     const radius=+$('rad').value;
-    let res;
-    try{res=await fetchAdsb(radius)}catch(e1){
-      try{res=await fetchOpenSky(radius)}catch(e2){$('fErr').textContent='飛行機の取得に失敗: '+e1.message+' / '+e2.message;return}
+    let res,errs=[];
+    for(const s of adsbSources){
+      try{res=await fetchAdsb(radius,s);break}catch(e){errs.push(s.name+': '+e.message)}
     }
+    if(!res){
+      try{res=await fetchOpenSky(radius)}catch(e){errs.push('OpenSky: '+e.message)}
+    }
+    if(!res){$('fErr').textContent='飛行機の取得に失敗（'+errs.join(' / ')+'）';return}
     planes.clearLayers();markers={};flightsById={};
     res.list.sort((a,b)=>(b.altFt||0)-(a.altFt||0));
     res.list.forEach(f=>{
