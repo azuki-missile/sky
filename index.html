@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>空と道のダッシュボード</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--line:#334155;--txt:#e2e8f0;--sub:#94a3b8;--acc:#38bdf8;--warn:#fbbf24;--rain:#3b82f6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;font-size:15px}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0 8px 0 0}
+input,button{font:inherit;color:var(--txt);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+#q{width:180px}
+main{display:grid;grid-template-columns:380px 1fr;gap:12px;padding:12px;height:calc(100vh - 58px)}
+.col{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h2{margin:0 0 8px;font-size:13px;color:var(--sub);font-weight:600;letter-spacing:.04em}
+.big{font-size:46px;font-weight:700;line-height:1}
+.big small{font-size:20px;color:var(--sub)}
+.row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end}
+.sub{color:var(--sub);font-size:13px}
+.bars{display:flex;gap:4px;align-items:flex-end;height:110px;margin-top:10px}
+.bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:10px;color:var(--sub)}
+.bar i{display:block;width:100%;background:var(--rain);border-radius:3px 3px 0 0;min-height:2px}
+.bar b{color:var(--txt);font-weight:600;margin-bottom:2px}
+.bar.now i{background:var(--acc)}
+.bar.s3 i{background:var(--warn)}
+#map{border-radius:12px;border:1px solid var(--line);min-height:300px}
+.mapwrap{display:flex;flex-direction:column;gap:8px;min-height:0}
+.mapwrap #map{flex:1}
+.tbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tbar input[type=text]{width:220px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:4px 6px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--sub);font-weight:500}
+tr.f{cursor:pointer}tr.f:hover{background:#0f172a}
+.err{color:#fca5a5;font-size:13px}
+.plane{transition:transform .2s}
+@media(max-width:900px){main{grid-template-columns:1fr;height:auto}#map{height:420px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>✈ 空と道のダッシュボード</h1>
+  <input id="q" placeholder="地名で検索（例: 羽田）" aria-label="地名">
+  <button id="go">検索</button>
+  <button id="loc">📍 現在地</button>
+  <button id="refresh">更新</button>
+  <span class="sub" id="place"></span>
+</header>
+<main>
+  <div class="col">
+    <section class="card">
+      <h2>降水確率（現在 → 数時間後）</h2>
+      <div class="row">
+        <div><div class="big" id="pNow">--<small>%</small></div><div class="sub">いま</div></div>
+        <div><div class="big" id="p3" style="color:var(--warn)">--<small>%</small></div><div class="sub">3時間後</div></div>
+        <div><div class="big" id="p6">--<small>%</small></div><div class="sub">6時間後</div></div>
+      </div>
+      <div class="sub" id="wxNote" style="margin-top:8px"></div>
+      <div class="bars" id="bars"></div>
+      <div class="sub" style="margin-top:4px">青=いま／黄=3時間後（横軸は時刻）</div>
+      <div class="err" id="wxErr"></div>
+    </section>
+    <section class="card">
+      <h2>周辺の飛行機 <span id="fcount"></span></h2>
+      <div class="sub" id="fsrc"></div>
+      <div class="err" id="fErr"></div>
+      <table><thead><tr><th>便名</th><th>高度</th><th>速度</th><th>方位</th></tr></thead><tbody id="ftbody"></tbody></table>
+    </section>
+  </div>
+  <div class="mapwrap">
+    <div class="tbar">
+      <label><input type="checkbox" id="tgTraffic" checked> 交通(渋滞)レイヤー</label>
+      <input type="text" id="ttKey" placeholder="TomTom APIキー（無料枠あり）">
+      <button id="saveKey">キーを保存</button>
+      <label>半径 <select id="rad" style="font:inherit;color:var(--txt);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px"><option>25</option><option selected>50</option><option>100</option><option>150</option></select> NM</label>
+    </div>
+    <div class="sub" id="trafficNote"></div>
+    <div id="map"></div>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+  let loc=JSON.parse(store.get('loc')||'null')||{lat:35.6762,lon:139.6503,name:'東京'};
+  let ttKey=store.get('ttKey')||'';
+  const map=L.map('map').setView([loc.lat,loc.lon],9);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+  const home=L.circleMarker([loc.lat,loc.lon],{radius:7,color:'#38bdf8',fillOpacity:.9}).addTo(map);
+  const planes=L.layerGroup().addTo(map);
+  let trafficLayer=null;
+
+  function setTraffic(){
+    if(trafficLayer){map.removeLayer(trafficLayer);trafficLayer=null}
+    const on=$('tgTraffic').checked;
+    if(!on){$('trafficNote').textContent='';return}
+    if(!ttKey){$('trafficNote').textContent='渋滞表示にはTomTomの無料APIキーが必要です（キー入力後「キーを保存」）。';return}
+    trafficLayer=L.tileLayer('https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key='+encodeURIComponent(ttKey),{opacity:.85,maxZoom:18,attribution:'Traffic © TomTom'}).addTo(map);
+    $('trafficNote').textContent='緑=流れている／赤=渋滞（TomTom Traffic Flow）';
+  }
+  $('ttKey').value=ttKey;
+  $('saveKey').onclick=()=>{ttKey=$('ttKey').value.trim();store.set('ttKey',ttKey);setTraffic()};
+  $('tgTraffic').onchange=setTraffic;
+
+  const pct=v=>v==null?'--':Math.round(v);
+  async function loadWeather(){
+    $('wxErr').textContent='';
+    try{
+      const u='https://api.open-meteo.com/v1/forecast?latitude='+loc.lat+'&longitude='+loc.lon+
+        '&current=temperature_2m,precipitation&hourly=precipitation_probability,precipitation&forecast_hours=13&timezone=auto';
+      const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);
+      const d=await r.json();
+      const p=d.hourly.precipitation_probability,t=d.hourly.time;
+      $('pNow').innerHTML=pct(p[0])+'<small>%</small>';
+      $('p3').innerHTML=pct(p[3])+'<small>%</small>';
+      $('p6').innerHTML=pct(p[6])+'<small>%</small>';
+      $('wxNote').textContent='気温 '+d.current.temperature_2m+'℃／現在の降水量 '+d.current.precipitation+' mm';
+      $('bars').innerHTML=p.map((v,i)=>'<div class="bar'+(i==0?' now':i==3?' s3':'')+'"><b>'+pct(v)+'</b><i style="height:'+(v||0)+'%"></i>'+t[i].slice(11,13)+'時</div>').join('');
+    }catch(e){$('wxErr').textContent='天気の取得に失敗: '+e.message}
+  }
+
+  const dirs=['北','北東','東','南東','南','南西','西','北西'];
+  const dir=d=>d==null?'--':dirs[Math.round(d/45)%8]+' '+Math.round(d)+'°';
+  function planeIcon(h){return L.divIcon({className:'',iconSize:[22,22],iconAnchor:[11,11],html:'<div class="plane" style="transform:rotate('+((h||0)-45)+'deg);font-size:20px;line-height:22px;text-align:center">✈</div>'})}
+  async function fetchAdsb(radius){
+    const r=await fetch('https://api.adsb.lol/v2/point/'+loc.lat+'/'+loc.lon+'/'+radius);
+    if(!r.ok)throw new Error('adsb.lol HTTP '+r.status);
+    const d=await r.json();
+    return {src:'adsb.lol',list:(d.ac||[]).filter(a=>a.lat!=null).map(a=>({id:a.hex,call:(a.flight||'').trim()||a.r||a.hex,lat:a.lat,lon:a.lon,
+      altFt:a.alt_baro==='ground'?0:a.alt_baro,kt:a.gs,hdg:a.track,type:a.t||''}))};
+  }
+  async function fetchOpenSky(radius){
+    const dLat=radius/60,dLon=radius/(60*Math.cos(loc.lat*Math.PI/180));
+    const r=await fetch('https://opensky-network.org/api/states/all?lamin='+(loc.lat-dLat)+'&lamax='+(loc.lat+dLat)+'&lomin='+(loc.lon-dLon)+'&lomax='+(loc.lon+dLon));
+    if(!r.ok)throw new Error('OpenSky HTTP '+r.status);
+    const d=await r.json();
+    return {src:'OpenSky',list:(d.states||[]).filter(s=>s[5]!=null&&s[6]!=null).map(s=>({id:s[0],call:(s[1]||'').trim()||s[0],lat:s[6],lon:s[5],
+      altFt:s[7]==null?null:s[7]*3.28084,kt:s[9]==null?null:s[9]*1.94384,hdg:s[10],type:''}))};
+  }
+  let flightsById={},markers={};
+  async function loadFlights(){
+    $('fErr').textContent='';
+    const radius=+$('rad').value;
+    let res;
+    try{res=await fetchAdsb(radius)}catch(e1){
+      try{res=await fetchOpenSky(radius)}catch(e2){$('fErr').textContent='飛行機の取得に失敗: '+e1.message+' / '+e2.message;return}
+    }
+    planes.clearLayers();markers={};flightsById={};
+    res.list.sort((a,b)=>(b.altFt||0)-(a.altFt||0));
+    res.list.forEach(f=>{
+      flightsById[f.id]=f;
+      const m=L.marker([f.lat,f.lon],{icon:planeIcon(f.hdg)}).addTo(planes);
+      m.bindPopup('<b>'+f.call+'</b> '+f.type+'<br>高度 '+(f.altFt==null?'--':Math.round(f.altFt)+' ft')+'<br>速度 '+(f.kt==null?'--':Math.round(f.kt*1.852)+' km/h')+'<br>方位 '+dir(f.hdg));
+      markers[f.id]=m;
+    });
+    $('fcount').textContent='（'+res.list.length+'機）';
+    $('fsrc').textContent='データ: '+res.src+'／'+new Date().toLocaleTimeString('ja-JP')+' 更新（15秒ごと）';
+    $('ftbody').innerHTML=res.list.slice(0,40).map(f=>'<tr class="f" data-id="'+f.id+'"><td>'+f.call+'</td><td>'+(f.altFt==null?'--':Math.round(f.altFt).toLocaleString()+' ft')+'</td><td>'+(f.kt==null?'--':Math.round(f.kt*1.852)+' km/h')+'</td><td>'+dir(f.hdg)+'</td></tr>').join('');
+  }
+  $('ftbody').onclick=e=>{const tr=e.target.closest('tr.f');if(!tr)return;const m=markers[tr.dataset.id];if(m){map.setView(m.getLatLng(),Math.max(map.getZoom(),10));m.openPopup()}};
+
+  function setLoc(l,fit){
+    loc=l;store.set('loc',JSON.stringify(l));
+    $('place').textContent='📍 '+l.name;
+    home.setLatLng([l.lat,l.lon]);
+    if(fit)map.setView([l.lat,l.lon],9);
+    loadWeather();loadFlights();
+  }
+  async function search(){
+    const q=$('q').value.trim();if(!q)return;
+    try{
+      const r=await fetch('https://geocoding-api.open-meteo.com/v1/search?count=1&language=ja&name='+encodeURIComponent(q));
+      const d=await r.json();
+      if(!d.results||!d.results.length){$('place').textContent='見つかりませんでした';return}
+      const g=d.results[0];setLoc({lat:g.latitude,lon:g.longitude,name:g.name+(g.admin1?'（'+g.admin1+'）':'')},true);
+    }catch(e){$('place').textContent='検索に失敗: '+e.message}
+  }
+  $('go').onclick=search;$('q').onkeydown=e=>{if(e.key==='Enter')search()};
+  $('loc').onclick=()=>{
+    if(!navigator.geolocation){$('place').textContent='位置情報が使えません';return}
+    navigator.geolocation.getCurrentPosition(p=>setLoc({lat:p.coords.latitude,lon:p.coords.longitude,name:'現在地'},true),()=>{$('place').textContent='位置情報を取得できませんでした'});
+  };
+  $('refresh').onclick=()=>{loadWeather();loadFlights()};
+  $('rad').onchange=loadFlights;
+
+  setTraffic();
+  setLoc(loc,false);
+  setInterval(loadFlights,15000);
+  setInterval(loadWeather,600000);
+})();
+</script>
+</body>
+</html>
